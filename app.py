@@ -6,7 +6,7 @@ from docxtpl import DocxTemplate
 import os
 import requests
 from requests.adapters import HTTPAdapter
-from requests.packages.urllib3.util.retry import Retry
+from urllib3.util.retry import Retry
 from urllib3.exceptions import MaxRetryError, ProxyError
 from requests.exceptions import RequestException
 from typing import Dict, Any, List, Optional
@@ -17,16 +17,25 @@ import time
 app = FastAPI()
 
 # API 配置
-API_KEY = "sk-eWZq3KRYyOVQlfHUpQaPJbtbTK8012QK5wzP3ozfBf1mgrJJ"
+API_KEY = os.getenv('MOONSHOT_API_KEY', 'sk-eWZq3KRYyOVQlfHUpQaPJbtbTK8012QK5wzP3ozfBf1mgrJJ')
 KIMI_BASE_URL = "https://api.moonshot.cn/v1"
 MOONSHOT_API_URL = "https://api.moonshot.cn/v1/chat/completions"
 
 # 读取提示词模板
-with open("resume_standardization_prompt.txt", "r", encoding="utf-8") as f:
-    RESUME_PROMPT = f.read()
+def load_prompt(file_path):
+    """读取提示词文件"""
+    try:
+        with open(file_path, "r", encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        st.error(f"❌ 提示词文件未找到: {file_path}")
+        return ""
 
-with open("推荐报告prompt.txt", "r", encoding="utf-8") as f:
-    RECOMMENDATION_PROMPT = f.read()
+# 加载四个分析提示词
+CAREER_EXPERIENCE_PROMPT = load_prompt("prompt/career_experience.md")
+SALARY_ANALYSIS_PROMPT = load_prompt("prompt/salary_analysis.md")
+TRAJECTORY_ANALYSIS_PROMPT = load_prompt("prompt/trajectory_analysis.md")
+WORK_STYLE_ANALYSIS_PROMPT = load_prompt("prompt/work_style_analysis.md")
 
 # 创建一个带重试机制的Session
 def create_requests_session():
@@ -62,7 +71,7 @@ def get_proxy_settings():
     
     return proxies
 
-def call_api_with_retry(url: str, headers: dict, json_data: dict, timeout: int = 180) -> Optional[Dict[str, Any]]:
+def call_api_with_retry(url: str, headers: dict, json_data: dict, timeout: int = 180, show_ui_errors: bool = True) -> Optional[Dict[str, Any]]:
     """统一的API调用函数，带有重试和错误处理"""
     session = create_requests_session()
     proxies = get_proxy_settings()
@@ -79,27 +88,66 @@ def call_api_with_retry(url: str, headers: dict, json_data: dict, timeout: int =
         if response.status_code == 200:
             return response.json()
         elif response.status_code == 401:
-            st.error("❌ API认证失败，请检查API Key是否正确")
+            if show_ui_errors:
+                st.error("❌ API认证失败，请检查API Key是否正确")
+            else:
+                print("❌ API认证失败，请检查API Key是否正确")
         elif response.status_code == 429:
-            st.error("❌ 请求太频繁，请稍后再试")
+            error_data = response.json() if response.headers.get('content-type', '').startswith('application/json') else {}
+            if "exceeded_current_quota_error" in str(error_data):
+                if show_ui_errors:
+                    st.error("💳 **API配额已用完！**")
+                    st.markdown("""
+                    **解决方案：**
+                    1. 登录 [Moonshot AI 控制台](https://platform.moonshot.cn/) 检查余额
+                    2. 充值或升级套餐
+                    3. 更换可用的API Key
+                    4. 等待配额重置（如果是按时间限制的配额）
+                    
+                    **如何更换API Key：**
+                    - 方法1：设置环境变量 `MOONSHOT_API_KEY=你的新key`
+                    - 方法2：直接修改代码中的API_KEY变量
+                    """)
+                else:
+                    print("💳 API配额已用完！")
+            else:
+                if show_ui_errors:
+                    st.error("❌ 请求太频繁，请稍后再试")
+                else:
+                    print("❌ 请求太频繁，请稍后再试")
         else:
-            st.error(f"❌ API请求失败: HTTP {response.status_code}")
-            st.code(response.text)
+            if show_ui_errors:
+                st.error(f"❌ API请求失败: HTTP {response.status_code}")
+                st.code(response.text)
+            else:
+                print(f"❌ API请求失败: HTTP {response.status_code}: {response.text}")
         
     except ProxyError as e:
-        st.error("❌ 代理连接失败")
-        st.info("💡 请检查代理设置或尝试直接连接")
-        st.code(str(e))
+        if show_ui_errors:
+            st.error("❌ 代理连接失败")
+            st.info("💡 请检查代理设置或尝试直接连接")
+            st.code(str(e))
+        else:
+            print(f"❌ 代理连接失败: {e}")
     except MaxRetryError as e:
-        st.error("❌ 连接重试次数超限")
-        st.info("💡 请检查网络连接是否稳定")
-        st.code(str(e))
+        if show_ui_errors:
+            st.error("❌ 连接重试次数超限")
+            st.info("💡 请检查网络连接是否稳定")
+            st.code(str(e))
+        else:
+            print(f"❌ 连接重试次数超限: {e}")
     except RequestException as e:
-        st.error("❌ 网络请求异常")
-        st.info("💡 请检查网络连接")
-        st.code(str(e))
+        if show_ui_errors:
+            st.error("❌ 网络请求异常")
+            st.info("💡 请检查网络连接")
+            st.code(str(e))
+        else:
+            print(f"❌ 网络请求异常: {e}")
     except Exception as e:
-        st.error(f"❌ 发生未知错误: {str(e)}")
+        if show_ui_errors:
+            st.error(f"❌ 发生未知错误: {str(e)}")
+        else:
+            print(f"❌ 发生未知错误: {str(e)}")
     
     return None
 
@@ -165,495 +213,554 @@ def read_file_content(file_id: str) -> Optional[str]:
         st.error(f"读取文件内容异常: {e}")
     return None
 
-def fix_truncated_json(json_str: str) -> str:
-    """修复被截断的JSON字符串"""
-    st.write("🔧 尝试修复JSON...")
+def call_analysis_api(content: str, prompt: str, analysis_type: str, log_callback=None) -> Optional[Dict[str, Any]]:
+    """调用 Moonshot API 进行简历分析"""
+    def log(message):
+        if log_callback:
+            log_callback(f"[{analysis_type}] {message}")
     
-    # 计算开括号和闭括号的数量
-    open_braces = json_str.count('{')
-    close_braces = json_str.count('}')
-    open_brackets = json_str.count('[')
-    close_brackets = json_str.count(']')
+    log("开始分析...")
     
-    st.write(f"📊 括号统计: {{ ({open_braces}:{close_braces}), [ ({open_brackets}:{close_brackets})")
-    
-    try:
-        # 如果在achievements后面被截断
-        if '"achievements": []' in json_str and not json_str.endswith('}'):
-            st.write("📝 检测到在achievements后被截断")
-            # 找到最后一个完整的achievements数组
-            pos = json_str.rfind('"achievements": []')
-            if pos > 0:
-                # 补全结构
-                json_str = json_str[:pos] + '"achievements": [] }]}'
-                st.write("✅ 补全JSON结构")
-        
-        # 如果还有未闭合的括号，添加相应的闭合括号
-        if open_braces > close_braces:
-            json_str += '}' * (open_braces - close_braces)
-        if open_brackets > close_brackets:
-            json_str += ']' * (open_brackets - close_brackets)
-        
-        # 验证JSON是否有效
-        try:
-            json.loads(json_str)
-            st.write("✅ JSON修复成功且验证通过")
-            return json_str
-        except json.JSONDecodeError as e:
-            st.write(f"⚠️ JSON仍然无效: {str(e)}")
-            # 尝试更激进的修复
-            if '"work_experiences": [' in json_str:
-                # 找到最后一个完整的工作经历
-                last_complete_exp = json_str.rfind('}, {')
-                if last_complete_exp > 0:
-                    # 只保留到最后一个完整的工作经历
-                    json_str = json_str[:last_complete_exp + 1] + ']}'
-                    st.write("📝 保留最后一个完整的工作经历")
-                    # 再次验证
-                    try:
-                        json.loads(json_str)
-                        st.write("✅ JSON修复成功")
-                        return json_str
-                    except json.JSONDecodeError:
-                        st.write("❌ JSON修复失败")
-            
-            return json_str
-    except Exception as e:
-        st.error(f"❌ JSON修复过程出错: {e}")
-        return json_str
-
-def process_api_response(response_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """处理API响应，提取content数据"""
-    st.write("🔄 处理API响应...")
-    try:
-        # 如果响应包含choices结构
-        if isinstance(response_data, dict) and 'choices' in response_data:
-            st.write("📝 从API响应中提取content...")
-            content = response_data['choices'][0]['message']['content']
-            st.write("📝 提取的content：")
-            st.code(content)
-            
-            # 检查是否需要修复JSON
-            if content.count('{') != content.count('}') or content.count('[') != content.count(']'):
-                st.warning("⚠️ 检测到JSON可能被截断，尝试修复...")
-                content = fix_truncated_json(content)
-            
-            # 验证JSON格式
-            try:
-                # 尝试解析JSON以验证格式
-                json.loads(content)
-                st.write("✅ JSON格式验证通过")
-            except json.JSONDecodeError as e:
-                st.error(f"❌ JSON格式验证失败: {e}")
-                st.write("📝 问题位置：")
-                st.code(content[max(0, e.pos-50):min(len(content), e.pos+50)])
-            
-            # 直接返回content
-            st.write("✅ 成功获取content")
-            return content
-        else:
-            st.error("❌ 响应格式不正确")
-            return None
-    except Exception as e:
-        st.error(f"❌ 处理API响应时发生错误: {e}")
-        return None
-
-def call_moonshot_api(content: str) -> Optional[Dict[str, Any]]:
-    """调用 Moonshot API 进行简历信息提取"""
     headers = {
         "Authorization": f"Bearer {API_KEY}",
         "Content-Type": "application/json",
         "Accept": "application/json"
     }
     
-    data = {
-        "model": "moonshot-v1-128k",
-        "messages": [
-            {"role": "system", "content": RESUME_PROMPT},
-            {"role": "user", "content": content}
-        ],
-        "temperature": 0.1,
-        "response_format": {"type": "json_object"},
-        "max_tokens": 32768
-    }
-    
-    response_data = call_api_with_retry(MOONSHOT_API_URL, headers, data)
-    if response_data:
-        if 'choices' in response_data and len(response_data['choices']) > 0:
-            content = response_data['choices'][0]['message']['content']
-            # 检查是否需要修复JSON
-            if content.count('{') != content.count('}') or content.count('[') != content.count(']'):
-                st.warning("⚠️ 检测到JSON可能被截断，尝试修复...")
-                content = fix_truncated_json(content)
-            
-            try:
-                # 解析JSON
-                result = json.loads(content)
-                # 检查工作经历是否完整
-                if 'work_experiences' in result:
-                    for exp in result['work_experiences']:
-                        if 'achievements' not in exp:
-                            exp['achievements'] = []
-                return result
-            except json.JSONDecodeError as e:
-                st.error(f"❌ JSON解析失败: {e}")
-                st.text("原始内容：")
-                st.code(content)
-    
-    return None
+    # 在提示词中添加对跨页内容的处理说明
+    enhanced_prompt = prompt + """
 
-def call_kimi_api(resume_file_id: str, jd_file_id: str, additional_info: str = "") -> Optional[Dict[str, Any]]:
-    """调用 Kimi API 进行推荐分析"""
-    url = f"{KIMI_BASE_URL}/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {API_KEY}",
-        "Content-Type": "application/json",
-        "Accept": "application/json"
-    }
-    
-    # 读取文件内容
-    resume_content = read_file_content(resume_file_id)
-    jd_content = read_file_content(jd_file_id)
-    
-    if not resume_content or not jd_content:
-        raise Exception("无法读取文件内容")
+注意：文本内容可能包含跨页的段落。请在分析时：
+1. 注意上下文连贯性
+2. 将可能被分割的段落视为完整内容
+3. 重点关注句子的语义连贯性而不是形式分割
+"""
     
     data = {
         "model": "moonshot-v1-128k",
         "messages": [
-            {"role": "system", "content": RECOMMENDATION_PROMPT},
-            {"role": "user", "content": f"简历内容：\n{resume_content}\n\nJD内容：\n{jd_content}\n\n补充信息：\n{additional_info}"}
+            {"role": "system", "content": enhanced_prompt},
+            {"role": "user", "content": str(content)}  # 确保content是字符串
         ],
         "temperature": 0.1,
         "response_format": {"type": "json_object"},
         "max_tokens": 32768
     }
     
-    # 添加重试机制
-    max_retries = 3
-    for retry in range(max_retries):
-        response_data = call_api_with_retry(url, headers, data)
+    try:
+        log("正在调用API...")
+        start_time = time.time()
+        
+        response_data = call_api_with_retry(MOONSHOT_API_URL, headers, data, show_ui_errors=False)
+        
+        api_time = time.time() - start_time
+        log(f"API调用完成，耗时: {api_time:.1f}秒")
+        
         if response_data:
             if 'choices' in response_data and len(response_data['choices']) > 0:
                 content = response_data['choices'][0]['message']['content']
+                log(f"获得响应，长度: {len(content)} 字符")
+                
                 try:
-                    return json.loads(content)
-                except json.JSONDecodeError:
-                    # 尝试修复JSON
-                    content_clean = content.strip().lstrip('\ufeff')
-                    last_brace = content_clean.rfind('}')
-                    if last_brace > 0:
-                        content_clean = content_clean[:last_brace+1]
-                        return json.loads(content_clean)
+                    # 尝试解析JSON
+                    result = json.loads(content)
+                    log("JSON解析成功")
+                    return result
+                except json.JSONDecodeError as e:
+                    log(f"JSON解析失败: {e}")
+                    return None
             else:
-                st.error("API响应中没有找到有效的内容")
-        
-        if retry < max_retries - 1:
-            wait_time = (retry + 1) * 15
-            st.warning(f"⚠️ 重试中，等待{wait_time}秒...")
-            time.sleep(wait_time)
-    
-    return None
-
-def merge_json_data(resume_data: Any, recommendation_data: Any) -> Dict[str, Any]:
-    """合并简历数据和推荐分析数据"""
-    st.write("🔄 开始合并数据...")
-    try:
-        # 处理简历数据
-        if isinstance(resume_data, str):
-            st.write("📝 简历数据是字符串格式")
-            try:
-                resume_data = json.loads(resume_data)
-                st.write("✅ 简历数据JSON格式验证通过")
-            except json.JSONDecodeError as e:
-                st.warning("⚠️ 简历数据JSON格式有误，尝试修复...")
-                resume_data = json.loads(fix_truncated_json(resume_data))
-        
-        # 处理推荐分析数据
-        if isinstance(recommendation_data, str):
-            st.write("📝 推荐分析数据是字符串格式")
-            try:
-                recommendation_data = json.loads(recommendation_data)
-                st.write("✅ 推荐分析数据JSON格式验证通过")
-            except json.JSONDecodeError as e:
-                st.warning("⚠️ 推荐分析数据JSON格式有误，尝试修复...")
-                recommendation_data = json.loads(fix_truncated_json(recommendation_data))
-        
-        # 合并数据
-        st.write("📝 合并数据中...")
-        final_data = {
-            **resume_data,  # 基础简历信息
-            **recommendation_data  # 推荐分析信息
-        }
-        
-        # 调试输出
-        st.write("✅ 数据处理完成")
-        st.write("📝 最终数据：")
-        st.code(final_data)
-        
-        return final_data
-        
-    except Exception as e:
-        st.error(f"❌ 合并数据时发生错误: {e}")
-        return {}
-
-def check_template_variables(template_path: str) -> List[str]:
-    """检查模板中的所有变量"""
-    try:
-        doc = DocxTemplate(template_path)
-        variables = doc.get_undeclared_template_variables()
-        return list(variables)
-    except Exception as e:
-        st.error(f"❌ 读取模板变量失败: {e}")
-        return []
-
-def validate_data_for_template(data: Dict[str, Any], template_variables: List[str]) -> bool:
-    """验证数据是否包含模板所需的所有变量"""
-    missing_vars = []
-    for var in template_variables:
-        # 处理嵌套变量，如 "basic_info.name"
-        parts = var.split('.')
-        value = data
-        try:
-            for part in parts:
-                value = value[part]
-        except (KeyError, TypeError):
-            missing_vars.append(var)
-    
-    if missing_vars:
-        st.error("❌ 数据中缺少以下模板变量:")
-        for var in missing_vars:
-            st.error(f"  - {var}")
-        return False
-    return True
-
-def get_available_templates() -> List[str]:
-    """获取template文件夹中的所有可用模板"""
-    template_dir = "template"
-    if not os.path.exists(template_dir):
-        os.makedirs(template_dir)
-    templates = [f for f in os.listdir(template_dir) if f.endswith('.docx')]
-    return templates
-
-def generate_doc(data: Dict[str, Any], template_name: str) -> Optional[bytes]:
-    """生成Word文档"""
-    try:
-        # 检查模板文件是否存在
-        template_path = os.path.join("template", template_name)
-        if not os.path.exists(template_path):
-            st.error(f"❌ 模板文件不存在: {template_path}")
+                log("API响应中没有找到有效内容")
+                return None
+        else:
+            log("API返回空响应")
             return None
             
-        # 创建临时文件
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".docx") as tmp:
-            # 渲染文档
-            st.info("📝 正在渲染文档...")
-            doc = DocxTemplate(template_path)
-            doc.render(data)
-            doc.save(tmp.name)
-            
-            # 读取生成的文件
-            with open(tmp.name, 'rb') as f:
-                doc_content = f.read()
-            
-            # 静默清理临时文件
-            try:
-                os.unlink(tmp.name)
-            except:
-                pass  # 忽略清理临时文件时的错误
-            
-            return doc_content
-            
     except Exception as e:
-        st.error(f"❌ 生成文档时发生错误: {e}")
+        log(f"API调用失败: {str(e)}")
         return None
 
-@app.post("/generate-doc/")
-async def generate_doc_endpoint(data: Dict[str, Any], template_name: str):
-    """生成 Word 文档的API端点"""
+def analyze_career_experience(content: str, log_callback=None) -> Optional[Dict[str, Any]]:
+    """工作经历分析"""
+    return call_analysis_api(content, CAREER_EXPERIENCE_PROMPT, "工作经历", log_callback)
+
+def analyze_salary(content: str, log_callback=None) -> Optional[Dict[str, Any]]:
+    """薪资分析"""
+    return call_analysis_api(content, SALARY_ANALYSIS_PROMPT, "薪资", log_callback)
+
+def analyze_trajectory(content: str, log_callback=None) -> Optional[Dict[str, Any]]:
+    """生涯轨迹分析"""
+    return call_analysis_api(content, TRAJECTORY_ANALYSIS_PROMPT, "生涯轨迹", log_callback)
+
+def analyze_work_style(content: str, log_callback=None) -> Optional[Dict[str, Any]]:
+    """工作风格分析"""
+    return call_analysis_api(content, WORK_STYLE_ANALYSIS_PROMPT, "工作风格", log_callback)
+
+def extract_resume_content(file_ids: List[str]) -> Optional[str]:
+    """使用Kimi提取简历文件的原始文本内容"""
+    if not file_ids:
+        return None
+    
     try:
-        doc_content = generate_doc(data, template_name)
-        if doc_content:
-            return FileResponse(
-                doc_content,
-                media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                filename=f"推荐报告_{template_name}"
-            )
-        return {"error": "生成文档失败"}
+        st.info("📖 正在获取文件内容...")
+        
+        # 第一步：获取所有文件的原始文本内容
+        all_file_contents = []
+        for i, file_id in enumerate(file_ids, 1):
+            st.info(f"📄 正在读取文件 {i}/{len(file_ids)}...")
+            
+            # 使用官方API方式获取文件内容
+            file_content_url = f"{KIMI_BASE_URL}/files/{file_id}/content"
+            headers = {
+                "Authorization": f"Bearer {API_KEY}",
+                "Accept": "text/plain"  # 获取纯文本内容
+            }
+            
+            response = requests.get(file_content_url, headers=headers, timeout=30)
+            if response.status_code == 200:
+                file_content = response.text
+                if file_content and file_content.strip():
+                    all_file_contents.append(file_content.strip())
+                    st.success(f"✅ 文件 {i} 内容获取成功 ({len(file_content)} 字符)")
+                else:
+                    st.warning(f"⚠️ 文件 {i} 内容为空")
+            else:
+                st.error(f"❌ 文件 {i} 内容获取失败: {response.status_code}")
+                continue
+        
+        if not all_file_contents:
+            st.error("❌ 无法获取任何文件内容")
+            return None
+        
+        # 合并所有文件内容
+        combined_content = "\n\n---文件分隔符---\n\n".join(all_file_contents)
+        
+        # 第二步：使用Chat Completion让Kimi结构化处理内容
+        st.info("🤖 正在使用Kimi结构化处理文件内容...")
+        
+        extract_prompt = "请你仔细阅读这份简历文件，将简历内容用结构清晰地方式用文本呈现出来。直接输出结果不要添加任何解释文字。"
+        
+        headers = {
+            "Authorization": f"Bearer {API_KEY}",
+            "Content-Type": "application/json",
+            "Accept": "application/json"
+        }
+        
+        # 按照官方示例的方式构建消息
+        data = {
+            "model": "moonshot-v1-128k",
+            "messages": [
+                {
+                    "role": "system",
+                    "content": extract_prompt
+                },
+                {
+                    "role": "system", 
+                    "content": combined_content  # 将文件内容作为system消息
+                },
+                {
+                    "role": "user", 
+                    "content": "请将上述简历内容用结构清晰的方式重新整理并输出"
+                }
+            ],
+            "temperature": 0.1,
+            "max_tokens": 32768
+        }
+        
+        # 调试信息
+        st.write("🔍 处理信息：")
+        st.write(f"- 合并内容长度: {len(combined_content)} 字符")
+        st.write(f"- 文件数量: {len(all_file_contents)}")
+        
+        response_data = call_api_with_retry(MOONSHOT_API_URL, headers, data, show_ui_errors=True)
+        
+        if response_data and 'choices' in response_data and len(response_data['choices']) > 0:
+            structured_content = response_data['choices'][0]['message']['content']
+            if structured_content and structured_content.strip():
+                st.success("✅ 简历内容结构化处理成功")
+                return structured_content.strip()
+            else:
+                st.error("❌ 结构化处理后内容为空")
+                # 如果结构化失败，返回原始合并内容
+                st.info("📋 返回原始文件内容")
+                return combined_content
+        else:
+            st.error("❌ 结构化处理失败，返回原始内容")
+            return combined_content
+            
     except Exception as e:
-        return {"error": str(e)}
+        st.error(f"❌ 提取文件内容时发生错误：{str(e)}")
+        import traceback
+        st.code(traceback.format_exc())
+        return None
+
+# 原来的并行分析函数已被移除，现在使用单独的分析按钮
 
 def init_session_state():
     """初始化session state"""
-    if 'resume_file_id' not in st.session_state:
-        st.session_state.resume_file_id = None
-    if 'jd_file_id' not in st.session_state:
-        st.session_state.jd_file_id = None
+    if 'resume_file_ids' not in st.session_state:
+        st.session_state.resume_file_ids = None
     if 'resume_content' not in st.session_state:
         st.session_state.resume_content = None
-    if 'resume_data' not in st.session_state:
-        st.session_state.resume_data = None
-    if 'recommendation_data' not in st.session_state:
-        st.session_state.recommendation_data = None
-    if 'final_data' not in st.session_state:
-        st.session_state.final_data = None
+    if 'raw_resume_content' not in st.session_state:
+        st.session_state.raw_resume_content = None
+    if 'analysis_results' not in st.session_state:
+        st.session_state.analysis_results = {}
+    if 'career_analysis' not in st.session_state:
+        st.session_state.career_analysis = None
+    if 'salary_analysis' not in st.session_state:
+        st.session_state.salary_analysis = None
+    if 'trajectory_analysis' not in st.session_state:
+        st.session_state.trajectory_analysis = None
+    if 'work_style_analysis' not in st.session_state:
+        st.session_state.work_style_analysis = None
+    if 'merged_analysis' not in st.session_state:
+        st.session_state.merged_analysis = None
+    if 'render_result' not in st.session_state:
+        st.session_state.render_result = None
     if 'processing_stage' not in st.session_state:
-        st.session_state.processing_stage = 0  # 0: 未开始, 1: 文件上传, 2: 简历分析, 3: 推荐分析, 4: 合并完成
+        st.session_state.processing_stage = 0
+    if 'current_stage_text' not in st.session_state:
+        st.session_state.current_stage_text = None
+    if 'content_extracted' not in st.session_state:
+        st.session_state.content_extracted = False
 
 def show_stage_status():
     """显示当前处理阶段状态"""
     stages = {
-        0: "⚪ 未开始处理",
-        1: "📤 文件已上传",
-        2: "📄 简历分析完成",
-        3: "📊 推荐分析完成",
-        4: "✅ 处理完成"
+        0: ("⚪ 未开始处理", ""),
+        1: ("📤 文件上传", "正在上传文件..."),
+        2: ("📄 简历分析", "正在进行四项分析..."),
+        3: ("✅ 处理完成", "")
     }
-    st.sidebar.header("处理进度")
-    for stage_num, stage_desc in stages.items():
-        if stage_num <= st.session_state.processing_stage:
+    
+    st.sidebar.markdown("#### 处理进度")
+    current_stage = st.session_state.processing_stage
+    
+    for stage_num, (stage_desc, default_text) in stages.items():
+        if stage_num < current_stage:
+            # 已完成的阶段
             st.sidebar.success(stage_desc)
+        elif stage_num == current_stage:
+            # 当前正在处理的阶段
+            processing_text = st.session_state.current_stage_text or default_text
+            if processing_text:
+                st.sidebar.info(f"🔄 {stage_desc}")
+                st.sidebar.text(processing_text)
+            else:
+                st.sidebar.info(stage_desc)
         else:
+            # 未开始的阶段
             st.sidebar.text(stage_desc)
     
-    # 显示暂存的数据
+    # 显示暂存的数据（折叠面板）
     if st.session_state.processing_stage > 0:
-        st.sidebar.header("暂存数据")
-        if st.sidebar.checkbox("显示文件ID"):
-            st.sidebar.json({
-                "简历文件ID": st.session_state.resume_file_id,
-                "JD文件ID": st.session_state.jd_file_id
-            })
-        if st.session_state.processing_stage > 1 and st.sidebar.checkbox("显示简历分析结果"):
-            st.sidebar.json(st.session_state.resume_data)
-        if st.session_state.processing_stage > 2 and st.sidebar.checkbox("显示推荐分析结果"):
-            st.sidebar.json(st.session_state.recommendation_data)
-        if st.session_state.processing_stage > 3 and st.sidebar.checkbox("显示最终结果"):
-            st.sidebar.json(st.session_state.final_data)
+        st.sidebar.markdown("---")
+        with st.sidebar.expander("查看暂存数据"):
+            if st.session_state.processing_stage > 0:
+                file_ids = {
+                    "简历文件ID": st.session_state.resume_file_ids or []
+                }
+                st.json(file_ids)
+            if st.session_state.processing_stage > 2 and st.session_state.analysis_results:
+                st.json(st.session_state.analysis_results)
+
+def show_processing_status(message: str, progress_value: Optional[float] = None):
+    """显示处理状态"""
+    st.session_state.current_stage_text = message
+    if progress_value is not None:
+        st.progress(progress_value, text=message)
+    else:
+        st.info(message)
 
 def clear_session():
     """清除所有session数据"""
     for key in list(st.session_state.keys()):
         del st.session_state[key]
+    init_session_state()  # 重新初始化session state
     st.success("✅ 所有数据已清除")
 
-def show_processing_status(container, message, progress_value=None):
-    """显示处理状态"""
-    with container:
-        col1, col2 = st.columns([1, 4])
-        with col1:
-            if progress_value is not None:
-                st.progress(progress_value)
-            else:
-                st.spinner()
-        with col2:
-            st.markdown(f"<p style='margin: 0; padding: 0;'>{message}</p>", unsafe_allow_html=True)
+# process_with_status函数已被移除，现在使用单独的分析按钮
 
-def process_with_status(status_container):
-    """带状态显示的处理流程"""
+def process_single_analysis(analysis_type: str, content: str) -> bool:
+    """处理单项分析"""
+    analysis_names = {
+        "career_experience": ("📋 工作经历分析", analyze_career_experience, "career_analysis"),
+        "salary": ("💰 薪资分析", analyze_salary, "salary_analysis"),
+        "trajectory": ("📈 生涯轨迹分析", analyze_trajectory, "trajectory_analysis"),
+        "work_style": ("🎯 工作风格分析", analyze_work_style, "work_style_analysis")
+    }
+    
+    if analysis_type not in analysis_names:
+        st.error(f"❌ 未知的分析类型: {analysis_type}")
+        return False
+    
+    name, analysis_func, session_key = analysis_names[analysis_type]
+    
     try:
-        # 分析简历
-        if st.session_state.processing_stage == 2:
-            show_processing_status(status_container, "🔄 正在分析简历...")
-            resume_content = read_file_content(st.session_state.resume_file_id)
-            if not resume_content:
-                st.error("❌ 无法读取简历内容")
-                return False
-            show_processing_status(status_container, "📄 简历内容读取成功", 0.3)
-            
-            st.session_state.resume_content = resume_content
-            resume_data = call_moonshot_api(resume_content)
-            if not resume_data:
-                st.error("❌ 简历分析失败")
-                return False
-            st.session_state.resume_data = resume_data
-            show_processing_status(status_container, "✅ 简历分析完成", 1.0)
-            st.session_state.processing_stage = 3
-            time.sleep(1)  # 显示完成状态
+        st.info(f"🚀 开始{name}...")
         
-        # 生成推荐分析
-        if st.session_state.processing_stage == 3:
-            show_processing_status(status_container, "🔄 正在生成推荐分析...")
-            recommendation_data = call_kimi_api(
-                st.session_state.resume_file_id,
-                st.session_state.jd_file_id,
-                st.session_state.get('additional_info', '')
-            )
-            if not recommendation_data:
-                st.error("❌ 推荐分析生成失败")
-                return False
-            st.session_state.recommendation_data = recommendation_data
-            show_processing_status(status_container, "✅ 推荐分析生成完成", 1.0)
-            st.session_state.processing_stage = 4
-            time.sleep(1)  # 显示完成状态
+        # 显示分析进度
+        progress_bar = st.progress(0, f"正在进行{name}...")
+        status_placeholder = st.empty()
         
-        # 合并数据
-        if st.session_state.processing_stage == 4:
-            show_processing_status(status_container, "🔄 正在合并数据...")
-            final_data = merge_json_data(
-                st.session_state.resume_data,
-                st.session_state.recommendation_data
-            )
-            if not final_data:
-                st.error("❌ 数据处理失败")
-                return False
-            st.session_state.final_data = final_data
-            show_processing_status(status_container, "✅ 数据处理完成", 1.0)
-            time.sleep(1)  # 显示完成状态
+        def log_callback(message):
+            status_placeholder.text(f"📝 {message}")
+        
+        # 执行分析
+        progress_bar.progress(0.3, f"正在调用API进行{name}...")
+        result = analysis_func(content, log_callback)
+        
+        progress_bar.progress(0.8, f"{name}处理中...")
+        
+        if result:
+            # 保存结果到session state
+            setattr(st.session_state, session_key, result)
+            st.session_state.analysis_results[analysis_type] = result
             
+            progress_bar.progress(1.0, f"✅ {name}完成!")
+            st.success(f"✅ {name}成功完成!")
+            
+            # 显示结果预览
+            with st.expander(f"👀 {name}结果预览", expanded=False):
+                st.json(result)
+            
+            return True
+        else:
+            progress_bar.progress(1.0, f"❌ {name}失败")
+            st.error(f"❌ {name}失败")
+            return False
+            
+    except Exception as e:
+        st.error(f"❌ {name}过程中发生错误：{str(e)}")
+        import traceback
+        st.code(traceback.format_exc())
+        return False
+
+def merge_analysis_data() -> Dict[str, Any]:
+    """合并四项分析数据为标准格式"""
+    merged_data = {}
+    
+    try:
+        # 工作经历分析
+        if st.session_state.career_analysis:
+            career_data = st.session_state.career_analysis
+            # 提取工作经历信息，根据实际分析结果结构调整
+            if 'career_experiences' in career_data:
+                merged_data['career_experiences'] = career_data['career_experiences']
+            elif 'experiences' in career_data:
+                merged_data['career_experiences'] = career_data['experiences']
+            else:
+                # 如果没有结构化数据，创建默认结构
+                merged_data['career_experiences'] = []
+        
+        # 薪资分析
+        if st.session_state.salary_analysis:
+            salary_data = st.session_state.salary_analysis
+            # 提取薪资历史
+            if 'salary_history' in salary_data:
+                merged_data['salary_history'] = salary_data['salary_history']
+            else:
+                merged_data['salary_history'] = []
+            
+            # 提取薪资分析文本
+            if 'salary_analysis' in salary_data:
+                merged_data['salary_analysis'] = salary_data['salary_analysis']
+            elif 'analysis' in salary_data:
+                merged_data['salary_analysis'] = salary_data['analysis']
+            else:
+                merged_data['salary_analysis'] = "薪资分析数据暂不可用"
+        
+        # 生涯轨迹分析
+        if st.session_state.trajectory_analysis:
+            trajectory_data = st.session_state.trajectory_analysis
+            # 提取轨迹分析文本
+            if 'trajectory_analysis' in trajectory_data:
+                merged_data['trajectory_analysis'] = trajectory_data['trajectory_analysis']
+            elif 'analysis' in trajectory_data:
+                merged_data['trajectory_analysis'] = trajectory_data['analysis']
+            else:
+                merged_data['trajectory_analysis'] = "生涯轨迹分析数据暂不可用"
+            
+            # 提取轨迹指标
+            if 'trajectory_metrics' in trajectory_data:
+                merged_data['trajectory_metrics'] = trajectory_data['trajectory_metrics']
+            elif 'metrics' in trajectory_data:
+                merged_data['trajectory_metrics'] = trajectory_data['metrics']
+            else:
+                merged_data['trajectory_metrics'] = {}
+        
+        # 工作风格分析
+        if st.session_state.work_style_analysis:
+            work_style_data = st.session_state.work_style_analysis
+            # 提取工作风格分析文本
+            if 'work_style_analysis' in work_style_data:
+                merged_data['work_style_analysis'] = work_style_data['work_style_analysis']
+            elif 'analysis' in work_style_data:
+                merged_data['work_style_analysis'] = work_style_data['analysis']
+            else:
+                merged_data['work_style_analysis'] = "工作风格分析数据暂不可用"
+            
+            # 提取工作风格指标
+            if 'work_style_metrics' in work_style_data:
+                merged_data['work_style_metrics'] = work_style_data['work_style_metrics']
+            elif 'metrics' in work_style_data:
+                merged_data['work_style_metrics'] = work_style_data['metrics']
+            else:
+                merged_data['work_style_metrics'] = {}
+        
+        # 如果某些字段缺失，设置默认值
+        if 'career_experiences' not in merged_data:
+            merged_data['career_experiences'] = []
+        if 'salary_history' not in merged_data:
+            merged_data['salary_history'] = []
+        if 'salary_analysis' not in merged_data:
+            merged_data['salary_analysis'] = "薪资分析数据暂不可用"
+        if 'trajectory_analysis' not in merged_data:
+            merged_data['trajectory_analysis'] = "生涯轨迹分析数据暂不可用"
+        if 'work_style_analysis' not in merged_data:
+            merged_data['work_style_analysis'] = "工作风格分析数据暂不可用"
+        if 'trajectory_metrics' not in merged_data:
+            merged_data['trajectory_metrics'] = {}
+        if 'work_style_metrics' not in merged_data:
+            merged_data['work_style_metrics'] = {}
+        
+        return merged_data
+        
+    except Exception as e:
+        st.error(f"❌ 合并分析数据时发生错误：{str(e)}")
+        return {}
+
+def process_merge_analysis() -> bool:
+    """处理分析数据合并"""
+    try:
+        # 检查是否有足够的分析数据
+        completed_analyses = [
+            st.session_state.career_analysis,
+            st.session_state.salary_analysis,
+            st.session_state.trajectory_analysis,
+            st.session_state.work_style_analysis
+        ]
+        
+        completed_count = sum(1 for analysis in completed_analyses if analysis is not None)
+        
+        if completed_count == 0:
+            st.error("❌ 没有可合并的分析数据，请先完成至少一项分析")
+            return False
+        
+        if completed_count < 4:
+            st.warning(f"⚠️ 仅有 {completed_count}/4 项分析完成，将基于现有数据进行合并")
+        
+        # 进行数据合并
+        st.info("🔄 正在合并分析数据...")
+        progress_bar = st.progress(0, "正在整理数据结构...")
+        
+        progress_bar.progress(0.3, "正在提取工作经历数据...")
+        merged_data = merge_analysis_data()
+        
+        progress_bar.progress(0.6, "正在标准化数据格式...")
+        
+        if not merged_data:
+            progress_bar.progress(1.0, "❌ 合并失败")
+            st.error("❌ 数据合并失败")
+            return False
+        
+        progress_bar.progress(1.0, "✅ 合并完成!")
+        
+        # 保存合并结果到session state
+        st.session_state.merged_analysis = merged_data
+        
+        st.success(f"✅ 分析数据合并成功！已整合 {completed_count} 项分析结果")
+        
         return True
         
     except Exception as e:
-        st.error(f"❌ 处理过程中发生错误：{str(e)}")
+        st.error(f"❌ 合并过程中发生错误：{str(e)}")
+        import traceback
+        st.code(traceback.format_exc())
         return False
+
+def send_to_render_api(data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """发送数据到渲染API"""
+    try:
+        VERCEL_URL = "https://www.zxyang.xin"
+        
+        st.info("🚀 正在发送数据到渲染API...")
+        
+        # 发送到API
+        response = requests.post(
+            f"{VERCEL_URL}/api/render",
+            json=data,  # 使用json参数自动序列化
+            headers={"Content-Type": "application/json"},
+            timeout=30
+        )
+        
+        if response.status_code == 200:
+            result = response.json()
+            st.success("✅ 渲染API调用成功!")
+            return result
+        else:
+            st.error(f"❌ API调用失败: HTTP {response.status_code}")
+            st.code(response.text)
+            return None
+            
+    except requests.exceptions.Timeout:
+        st.error("❌ API调用超时，请稍后重试")
+        return None
+    except requests.exceptions.ConnectionError:
+        st.error("❌ 无法连接到渲染API")
+        return None
+    except Exception as e:
+        st.error(f"❌ 发送到渲染API时发生错误：{str(e)}")
+        return None
+
+def process_render_report() -> bool:
+    """处理报告渲染"""
+    try:
+        if not st.session_state.merged_analysis:
+            st.error("❌ 没有可渲染的合并数据，请先合并分析数据")
+            return False
+        
+        # 发送到渲染API
+        progress_bar = st.progress(0, "正在准备数据...")
+        
+        progress_bar.progress(0.3, "正在发送到渲染API...")
+        api_result = send_to_render_api(st.session_state.merged_analysis)
+        
+        if not api_result:
+            progress_bar.progress(1.0, "❌ 渲染失败")
+            return False
+        
+        progress_bar.progress(0.8, "正在处理渲染结果...")
+        
+        # 保存渲染结果
+        st.session_state.render_result = api_result
+        
+        progress_bar.progress(1.0, "✅ 渲染完成!")
+        st.success("✅ 简历报告渲染成功!")
+        
+        return True
+        
+    except Exception as e:
+        st.error(f"❌ 渲染过程中发生错误：{str(e)}")
+        import traceback
+        st.code(traceback.format_exc())
+        return False
+
+# 原来的统一分析函数已被移除，现在使用单独的分析按钮
 
 def main():
     st.set_page_config(
-        page_title="推荐报告助手",
+        page_title="简历分析助手",
         layout="wide",
         initial_sidebar_state="expanded"
     )
     
-    # 使用CSS设置全局样式
-    st.markdown("""
-        <style>
-        .main {
-            padding-top: 0.5rem;
-        }
-        .block-container {
-            padding-top: 1rem;
-            padding-bottom: 0rem;
-        }
-        .stMarkdown {
-            margin-bottom: 0.5rem;
-        }
-        .stButton > button {
-            margin-top: 0.5rem;
-            margin-bottom: 0.5rem;
-        }
-        .uploadedFile {
-            margin-bottom: 0.5rem;
-        }
-        .css-1d391kg {
-            padding-top: 1rem;
-        }
-        .stTextArea textarea {
-            font-size: 0.8rem;
-        }
-        </style>
-        """, unsafe_allow_html=True)
-    
-    # 获取可用模板
-    templates = get_available_templates()
-    if not templates:
-        st.error("❌ 未找到任何模板文件，请将.docx模板文件放入template文件夹")
-        return
-    
-    # 原有的正常模式代码
-    st.markdown("<h2 style='font-size: 1.5rem; margin-bottom: 0.5rem;'>推荐报告助手</h2>", unsafe_allow_html=True)
-    
     # 初始化session state
     init_session_state()
+    
+    # 在侧边栏顶部显示标题
+    st.sidebar.markdown("# 简历分析助手")
     
     # 显示处理阶段
     show_stage_status()
@@ -663,136 +770,403 @@ def main():
         clear_session()
         st.rerun()
     
-    # 文件上传区域
-    st.header("文件上传")
-    resume_file = st.file_uploader("上传简历文件", type=["pdf", "doc", "docx", "txt", "xls", "jpg", "png"])
-    jd_file = st.file_uploader("上传招聘JD", type=["pdf", "doc", "docx", "txt"])
+    # 创建简历上传区域
+    st.markdown("### 📄 上传简历文件")
+    st.markdown("支持格式：PDF、DOC、DOCX、TXT、XLS、XLSX、JPG、PNG（可多选）")
     
-    # Chat输入区域
-    st.header("补充信息")
-    additional_info = st.text_area("请输入补充信息（可选）")
+    resume_files = st.file_uploader(
+        "选择简历文件（可多选）",
+        type=["pdf", "doc", "docx", "txt", "xls", "xlsx", "jpg", "png"],
+        accept_multiple_files=True
+    )
     
     # 处理按钮
-    if st.button("开始处理") or (st.session_state.processing_stage > 0 and st.button("继续处理")):
-        process_container = st.container()
-        with process_container:
-            # 创建两列布局用于显示处理过程
-            process_col1, process_col2 = st.columns([1, 1])
-            
-            with process_col1:
-                # 检查是否需要重新上传文件
-                if st.session_state.processing_stage == 0:
-                    if resume_file is None or jd_file is None:
-                        st.error("❌ 请上传简历文件和招聘JD")
-                        return
-                        
-                    with st.spinner("正在处理文件..."):
-                        try:
-                            # 上传文件到Kimi
-                            st.info("📤 正在上传简历文件...")
-                            resume_file_id = upload_file_to_kimi(resume_file.read(), resume_file.name)
-                            if not resume_file_id:
-                                st.error("❌ 简历文件上传失败")
-                                return
-                            st.session_state.resume_file_id = resume_file_id
-                            st.success(f"✅ 简历文件上传成功")
-                                
-                            st.info("📤 正在上传JD文件...")
-                            jd_file_id = upload_file_to_kimi(jd_file.read(), jd_file.name)
-                            if not jd_file_id:
-                                st.error("❌ JD文件上传失败")
-                                return
-                            st.session_state.jd_file_id = jd_file_id
-                            st.success(f"✅ JD文件上传成功")
-                                
-                            # 保存补充信息
-                            st.session_state.additional_info = additional_info
-                                
-                            st.session_state.processing_stage = 1
-                                
-                        except Exception as e:
-                            st.error(f"❌ 文件上传时发生错误：{str(e)}")
-                            return
-
-            with process_col2:
-                # 等待文件处理完成
-                if st.session_state.processing_stage == 1:
-                    status_container = st.empty()
-                    show_processing_status(status_container, "⏳ 等待文件处理完成...")
+    col1, col2, col3 = st.columns([1,1,1])
+    
+    # 第一步：读取简历按钮
+    with col1:
+        if st.button("📖 读取简历", use_container_width=True, disabled=not resume_files):
+            if not resume_files:
+                st.error("❌ 请至少上传一个简历文件")
+            else:
+                show_processing_status("📤 正在上传文件...")
+                try:
+                    # 上传简历文件到Kimi
+                    resume_file_ids = []
+                    for resume_file in resume_files:
+                        file_id = upload_file_to_kimi(resume_file.read(), resume_file.name)
+                        if not file_id:
+                            st.error(f"❌ 简历文件 {resume_file.name} 上传失败")
+                            continue
+                        resume_file_ids.append(file_id)
+                        st.success(f"✅ 简历文件 {resume_file.name} 上传成功")
                     
-                    for file_id in [st.session_state.resume_file_id, st.session_state.jd_file_id]:
+                    if not resume_file_ids:
+                        st.error("❌ 所有简历文件上传失败")
+                        return
+                    
+                    st.session_state.resume_file_ids = resume_file_ids
+                    
+                    # 等待文件处理完成
+                    show_processing_status("⏳ 等待文件处理完成...", 0)
+                    
+                    total_files = len(resume_file_ids)
+                    for idx, file_id in enumerate(resume_file_ids, 1):
                         max_wait = 30  # 最多等待30秒
-                        progress = 0
                         while max_wait > 0 and not check_file_status(file_id):
                             time.sleep(2)
                             max_wait -= 2
-                            progress += 0.067  # 30秒分成15步
+                            progress = (idx - 1 + (30 - max_wait) / 30) / total_files
                             show_processing_status(
-                                status_container,
                                 f"⏳ 等待文件处理完成（剩余{max_wait}秒）...",
-                                min(progress, 1.0)
+                                progress
                             )
                         if max_wait <= 0:
                             st.error("❌ 文件处理超时")
                             return
-                    show_processing_status(status_container, "✅ 文件处理完成", 1.0)
-                    st.session_state.processing_stage = 2
-                    time.sleep(1)  # 显示完成状态
-
-        # 创建状态显示容器
-        status_container = st.empty()
-        
-        # 处理后续阶段
-        if not process_with_status(status_container):
-            return
-            
-        # 刷新页面显示结果
-        st.rerun()  # 替换 experimental_rerun
-
-    # 如果处理完成，使用选项卡显示结果
-    if st.session_state.processing_stage == 4 and st.session_state.final_data:
-        tabs = st.tabs(["处理结果", "修改确认", "生成文档"])
-        
-        with tabs[0]:
-            st.json(st.session_state.final_data)
-            
-        with tabs[1]:
-            edited_json = st.text_area(
-                "请检查并修改数据（JSON格式）", 
-                json.dumps(st.session_state.final_data, indent=2, ensure_ascii=False),
-                height=400
-            )
-            
-        with tabs[2]:
-            # 添加模板选择下拉框
-            selected_template = st.selectbox(
-                "选择报告模板",
-                templates,
-                format_func=lambda x: x.replace('.docx', ''),
-                help="选择要使用的推荐报告模板"
-            )
-            
-            if st.button("生成推荐报告", use_container_width=True):
-                try:
-                    # 解析编辑后的JSON
-                    edited_data = json.loads(edited_json)
                     
-                    # 生成文档
-                    doc_content = generate_doc(edited_data, selected_template)
-                    
-                    if doc_content:
-                        st.success("✅ 文档生成成功！")
-                        st.download_button(
-                            "⬇️ 下载推荐报告",
-                            doc_content,
-                            file_name=f"推荐报告_{selected_template}",
-                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                        )
+                    # 使用Kimi提取文本内容
+                    raw_content = extract_resume_content(resume_file_ids)
+                    if raw_content:
+                        st.session_state.raw_resume_content = raw_content
+                        st.session_state.content_extracted = True
+                        st.success("✅ 简历内容读取完成")
+                        st.rerun()
+                    else:
+                        st.error("❌ 简历内容提取失败")
                         
-                except json.JSONDecodeError:
-                    st.error("❌ JSON格式错误，请检查修改的内容")
                 except Exception as e:
-                    st.error(f"❌ 生成文档时发生错误：{str(e)}")
+                    st.error(f"❌ 文件处理时发生错误：{str(e)}")
+    
+    # 显示提取的内容（如果已经提取）
+    if st.session_state.content_extracted and st.session_state.raw_resume_content:
+        st.markdown("---")
+        st.markdown("## 📄 提取的简历内容")
+        
+        # 内容统计
+        char_count = len(st.session_state.raw_resume_content)
+        word_count = len(st.session_state.raw_resume_content.split())
+        line_count = len(st.session_state.raw_resume_content.split('\n'))
+        
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            st.metric("字符数", f"{char_count:,}")
+        with col2:
+            st.metric("词数", f"{word_count:,}")
+        with col3:
+            st.metric("行数", f"{line_count:,}")
+        
+        # 内容预览和编辑
+        with st.expander("👀 查看和编辑提取的内容", expanded=True):
+            # 可编辑的文本区域
+            edited_content = st.text_area(
+                "提取的内容（可编辑）",
+                value=st.session_state.raw_resume_content,
+                height=400,
+                key="editable_content"
+            )
+            
+            # 如果内容被编辑，更新session state
+            if edited_content != st.session_state.raw_resume_content:
+                if st.button("💾 保存修改", key="save_content_changes"):
+                    st.session_state.raw_resume_content = edited_content
+                    st.success("✅ 内容修改已保存")
+                    st.rerun()
+                else:
+                    st.info("📝 检测到内容修改，点击'保存修改'按钮确认更改")
+        
+        # 重新提取按钮
+        if st.button("🔄 重新提取内容", key="re_extract_content"):
+            st.session_state.content_extracted = False
+            st.session_state.raw_resume_content = None
+            st.info("请重新点击'读取简历'按钮")
+            st.rerun()
+    
+    # 第二步：四个分析按钮
+    if st.session_state.content_extracted and st.session_state.raw_resume_content:
+        st.markdown("---")
+        st.markdown("## 🔬 选择分析项目")
+        st.write("请选择要进行的分析类型（可以逐个进行）：")
+        
+        # 创建四个分析按钮
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            # 工作经历分析按钮
+            career_done = st.session_state.career_analysis is not None
+            career_icon = "✅" if career_done else "📋"
+            if st.button(f"{career_icon} 工作经历分析", use_container_width=True, key="career_btn"):
+                if process_single_analysis("career_experience", st.session_state.raw_resume_content):
+                    st.rerun()
+        
+        with col2:
+            # 薪资分析按钮
+            salary_done = st.session_state.salary_analysis is not None
+            salary_icon = "✅" if salary_done else "💰"
+            if st.button(f"{salary_icon} 薪资分析", use_container_width=True, key="salary_btn"):
+                if process_single_analysis("salary", st.session_state.raw_resume_content):
+                    st.rerun()
+        
+        with col3:
+            # 生涯轨迹分析按钮
+            trajectory_done = st.session_state.trajectory_analysis is not None
+            trajectory_icon = "✅" if trajectory_done else "📈"
+            if st.button(f"{trajectory_icon} 生涯轨迹分析", use_container_width=True, key="trajectory_btn"):
+                if process_single_analysis("trajectory", st.session_state.raw_resume_content):
+                    st.rerun()
+        
+        with col4:
+            # 工作风格分析按钮
+            work_style_done = st.session_state.work_style_analysis is not None
+            work_style_icon = "✅" if work_style_done else "🎯"
+            if st.button(f"{work_style_icon} 工作风格分析", use_container_width=True, key="work_style_btn"):
+                if process_single_analysis("work_style", st.session_state.raw_resume_content):
+                    st.rerun()
+        
+        # 显示分析进度
+        completed_analyses = sum([
+            st.session_state.career_analysis is not None,
+            st.session_state.salary_analysis is not None,
+            st.session_state.trajectory_analysis is not None,
+            st.session_state.work_style_analysis is not None
+        ])
+        
+        if completed_analyses > 0:
+            st.progress(completed_analyses / 4, f"分析进度: {completed_analyses}/4 项完成")
+            
+            # 一键完成所有剩余分析
+            if completed_analyses < 4:
+                if st.button("🚀 完成所有剩余分析", use_container_width=True):
+                    remaining_analyses = []
+                    if not st.session_state.career_analysis:
+                        remaining_analyses.append("career_experience")
+                    if not st.session_state.salary_analysis:
+                        remaining_analyses.append("salary")
+                    if not st.session_state.trajectory_analysis:
+                        remaining_analyses.append("trajectory")
+                    if not st.session_state.work_style_analysis:
+                        remaining_analyses.append("work_style")
+                    
+                    st.info(f"🔄 正在进行剩余 {len(remaining_analyses)} 项分析...")
+                    
+                    success_count = 0
+                    for analysis_type in remaining_analyses:
+                        if process_single_analysis(analysis_type, st.session_state.raw_resume_content):
+                            success_count += 1
+                    
+                    if success_count == len(remaining_analyses):
+                        st.success("🎉 所有分析已完成!")
+                    else:
+                        st.warning(f"⚠️ 完成了 {success_count}/{len(remaining_analyses)} 项分析")
+                    
+                    st.rerun()
+        
+        # 添加合并分析数据按钮
+        if completed_analyses > 0:
+            st.markdown("---")
+            col_merge1, col_merge2, col_merge3 = st.columns([1,2,1])
+            with col_merge2:
+                if st.button("📋 合并分析数据", use_container_width=True, key="merge_data_btn"):
+                    if process_merge_analysis():
+                        st.rerun()
+    else:
+        # 如果没有提取内容，显示提示
+        with col3:
+            st.button("🔒 请先读取简历", use_container_width=True, disabled=True)
+
+    # 显示已完成的分析结果
+    completed_analyses = [
+        ("career_analysis", "📋 工作经历分析", st.session_state.career_analysis),
+        ("salary_analysis", "💰 薪资分析", st.session_state.salary_analysis),
+        ("trajectory_analysis", "📈 生涯轨迹分析", st.session_state.trajectory_analysis),
+        ("work_style_analysis", "🎯 工作风格分析", st.session_state.work_style_analysis)
+    ]
+    
+    # 检查是否有任何完成的分析
+    has_results = any(result is not None for _, _, result in completed_analyses)
+    
+    if has_results:
+        st.markdown("---")
+        st.markdown("## 📊 分析结果")
+        
+        # 创建两列布局显示结果
+        col1, col2 = st.columns(2)
+        
+        # 左列：工作经历和生涯轨迹
+        with col1:
+            # 工作经历分析
+            if st.session_state.career_analysis:
+                with st.expander("📋 工作经历分析", expanded=True):
+                    st.json(st.session_state.career_analysis)
+            
+            # 生涯轨迹分析
+            if st.session_state.trajectory_analysis:
+                with st.expander("📈 生涯轨迹分析", expanded=True):
+                    trajectory_result = st.session_state.trajectory_analysis
+                    # 显示分析文字
+                    if 'analysis' in trajectory_result:
+                        st.markdown("**分析内容：**")
+                        st.write(trajectory_result['analysis'])
+                    
+                    # 显示定量指标
+                    if 'metrics' in trajectory_result:
+                        st.markdown("**定量指标：**")
+                        st.json(trajectory_result['metrics'])
+                    
+                    # 如果没有特定字段，显示完整结果
+                    if 'analysis' not in trajectory_result and 'metrics' not in trajectory_result:
+                        st.json(trajectory_result)
+        
+        # 右列：薪资和工作风格
+        with col2:
+            # 薪资分析
+            if st.session_state.salary_analysis:
+                with st.expander("💰 薪资分析", expanded=True):
+                    salary_result = st.session_state.salary_analysis
+                    # 显示薪资历史
+                    if 'salary_history' in salary_result:
+                        st.markdown("**薪资历史：**")
+                        st.json(salary_result['salary_history'])
+                    
+                    # 显示薪资分析
+                    if 'salary_analysis' in salary_result:
+                        st.markdown("**薪资分析：**")
+                        st.write(salary_result['salary_analysis'])
+                    
+                    # 如果没有特定字段，显示完整结果
+                    if 'salary_history' not in salary_result and 'salary_analysis' not in salary_result:
+                        st.json(salary_result)
+            
+            # 工作风格分析
+            if st.session_state.work_style_analysis:
+                with st.expander("🎯 工作风格分析", expanded=True):
+                    work_style_result = st.session_state.work_style_analysis
+                    # 显示工作风格分析
+                    if 'work_style_analysis' in work_style_result:
+                        st.markdown("**工作风格分析：**")
+                        st.write(work_style_result['work_style_analysis'])
+                    
+                    # 显示定量指标
+                    if 'work_style_metrics' in work_style_result:
+                        st.markdown("**定量指标：**")
+                        st.json(work_style_result['work_style_metrics'])
+                    
+                    # 如果没有特定字段，显示完整结果
+                    if 'work_style_analysis' not in work_style_result and 'work_style_metrics' not in work_style_result:
+                        st.json(work_style_result)
+        
+        # 显示合并的分析数据
+        if st.session_state.merged_analysis:
+            st.markdown("---")
+            st.markdown("## 📋 合并的分析数据")
+            
+            # 数据概览
+            merged_data = st.session_state.merged_analysis
+            
+            col1, col2, col3, col4 = st.columns(4)
+            with col1:
+                career_count = len(merged_data.get('career_experiences', []))
+                st.metric("工作经历", f"{career_count} 个")
+            with col2:
+                salary_count = len(merged_data.get('salary_history', []))
+                st.metric("薪资记录", f"{salary_count} 个")
+            with col3:
+                has_trajectory = 1 if merged_data.get('trajectory_metrics') else 0
+                st.metric("轨迹指标", f"{has_trajectory} 项")
+            with col4:
+                has_style = 1 if merged_data.get('work_style_metrics') else 0
+                st.metric("风格指标", f"{has_style} 项")
+            
+            # 显示合并后的JSON数据
+            with st.expander("📄 合并后的标准JSON格式", expanded=True):
+                st.json(merged_data)
+            
+            # 提供下载功能和渲染功能
+            col_dl1, col_dl2 = st.columns(2)
+            
+            with col_dl1:
+                json_str = json.dumps(merged_data, ensure_ascii=False, indent=2)
+                st.download_button(
+                    label="📥 下载合并数据 (JSON)",
+                    data=json_str,
+                    file_name="resume_analysis_merged.json",
+                    mime="application/json",
+                    use_container_width=True
+                )
+            
+            with col_dl2:
+                if st.button("🎨 生成可视化报告", use_container_width=True, key="render_report_btn"):
+                    if process_render_report():
+                        st.rerun()
+        
+        # 显示渲染结果
+        if st.session_state.render_result:
+            st.markdown("---")
+            st.markdown("## 🎨 可视化报告")
+            
+            render_result = st.session_state.render_result
+            
+            # 显示渲染信息
+            if "render_url" in render_result:
+                st.success("✅ 报告渲染成功!")
+                
+                # 添加一些控制选项
+                col_ctrl1, col_ctrl2, col_ctrl3 = st.columns([1,2,1])
+                with col_ctrl2:
+                    iframe_height = st.slider("调整报告高度", min_value=400, max_value=1200, value=800, step=50)
+                
+                # 显示iframe
+                try:
+                    import streamlit.components.v1 as components
+                    
+                    st.markdown("### 📊 简历分析报告")
+                    components.iframe(
+                        src=render_result["render_url"], 
+                        width=1200, 
+                        height=iframe_height,
+                        scrolling=True
+                    )
+                    
+                    # 显示渲染URL（可以在新窗口打开）
+                    st.info(f"🔗 报告链接: {render_result['render_url']}")
+                    
+                    # 在新窗口打开的按钮
+                    if st.button("🔗 在新窗口打开报告", key="open_new_window"):
+                        st.markdown(f"""
+                        <script>
+                        window.open('{render_result["render_url"]}', '_blank');
+                        </script>
+                        """, unsafe_allow_html=True)
+                        st.success("✅ 报告已在新窗口打开")
+                    
+                except ImportError:
+                    st.error("❌ 无法导入streamlit组件库")
+                    st.info(f"📋 渲染结果: {render_result}")
+                except Exception as e:
+                    st.error(f"❌ 显示iframe时发生错误: {str(e)}")
+                    st.info(f"📋 渲染结果: {render_result}")
+                    
+            else:
+                st.warning("⚠️ 渲染API返回的结果中没有render_url")
+                st.json(render_result)
+        
+        # 显示原始数据选项卡
+        st.markdown("---")
+        with st.expander("🔍 查看所有分析数据"):
+            all_results = {}
+            if st.session_state.career_analysis:
+                all_results['工作经历分析'] = st.session_state.career_analysis
+            if st.session_state.salary_analysis:
+                all_results['薪资分析'] = st.session_state.salary_analysis
+            if st.session_state.trajectory_analysis:
+                all_results['生涯轨迹分析'] = st.session_state.trajectory_analysis
+            if st.session_state.work_style_analysis:
+                all_results['工作风格分析'] = st.session_state.work_style_analysis
+            
+            if all_results:
+                st.json(all_results)
+            else:
+                st.info("暂无分析结果")
 
 if __name__ == "__main__":
     main()

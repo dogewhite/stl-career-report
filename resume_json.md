@@ -1,4 +1,4 @@
-{
+  {
   "basic_info": {
     "resume_number": "简历编号，如果没有则为null",
     "contact_time_preference": "方便联系时间，如果没有则为null",
